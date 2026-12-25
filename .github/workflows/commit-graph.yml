@@ -1,6 +1,6 @@
 name: Commit graph
 
-# Re-renders assets/commit-graph-{dark,light}.svg from GitHub's contribution data.
+# Re-renders assets/{pull-request,commit}-graph-{dark,light}.svg from GitHub's contribution data.
 # Needs a COMMIT_GRAPH_TOKEN secret: a token of the profile owner that can read
 # private contributions (classic PAT with read:user and repo). The default
 # GITHUB_TOKEN only sees public repositories and would undercount.
@@ -34,7 +34,7 @@ jobs:
 
       - name: Commit
         run: |
-          git add assets/commit-graph-dark.svg assets/commit-graph-light.svg
+          git add assets/{pull-request,commit}-graph-{dark,light}.svg
           if git diff --cached --quiet; then exit 0; fi
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \

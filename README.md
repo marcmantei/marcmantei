@@ -14,11 +14,25 @@ More than ten years of workflow automation, from Netflix's virtual production st
 [![Email](https://img.shields.io/badge/mail@marcmantei.com-EA4335?style=flat&logo=gmail&logoColor=white)](mailto:mail@marcmantei.com)
 [![IMDb](https://img.shields.io/badge/IMDb-F5C518?style=flat&logo=imdb&logoColor=000)](https://www.imdb.com/name/nm15608082/)
 
+<details name="activity" open>
+<summary><b>Pull requests</b></summary>
+<br />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/pull-request-graph-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/pull-request-graph-light.svg" />
+  <img alt="Merged pull requests over the last 53 weeks: a weekly curve on a square-root scale above a daily heatmap" src="assets/pull-request-graph-dark.svg" width="100%" />
+</picture>
+</details>
+
+<details name="activity">
+<summary><b>Commits</b></summary>
+<br />
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/commit-graph-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="assets/commit-graph-light.svg" />
   <img alt="Commit activity over the last 53 weeks: a weekly curve on a square-root scale above a daily heatmap" src="assets/commit-graph-dark.svg" width="100%" />
 </picture>
+</details>
 
 ---
 
@@ -107,4 +121,4 @@ Benchmarked on six open-source repos (Django, FastAPI, Tokio, Express, Zod, Gin)
 ![GitHub Actions](https://img.shields.io/badge/-GitHub_Actions-555?style=flat-square&logo=githubactions&logoColor=fff)
 ![Linux](https://img.shields.io/badge/-Linux-555?style=flat-square&logo=linux&logoColor=fff)
 
-<sub>The commit graph above is rendered by [`scripts/commit_graph.py`](scripts/commit_graph.py) and refreshed daily by a GitHub Action: no third-party service, private repositories counted, their names never published.</sub>
+<sub>The activity graphs above are rendered by [`scripts/commit_graph.py`](scripts/commit_graph.py) and refreshed daily by a GitHub Action: no third-party service, private repositories counted, their names never published.</sub>
