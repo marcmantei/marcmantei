@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""Render the profile's commit-activity card as two self-contained SVGs.
+"""Render the profile's activity cards as self-contained SVGs.
 
-One card, two readings of the same daily commit counts:
+Two metrics, merged pull requests and commits, each in a dark and a light
+version. The README switches between them with an exclusive <details> pair.
+
+One card, two readings of the same daily counts:
   - a weekly curve on a square-root scale, so quiet weeks stay visible
     next to the busy ones (the layout of Julien's commit graph), and
   - a day-by-day heatmap on the same columns (Shipyard Mission Control's
     commit calendar: same tokens, same Geist type).
 Peak weeks carry marcmantei.com's accent, so the card belongs to the site.
 
-Data comes from GitHub's GraphQL contributionsCollection: commits to
-default branches across every repository the token can see, private
-ones included. Repository names never leave this script; the card shows
-totals only.
+Commits come from GitHub's GraphQL contributionsCollection: commits to
+default branches. Pull requests come from GraphQL search: authored by the
+login, counted on the day they were merged. Both cover every repository
+the token can see, private ones included. Repository names never leave
+this script; the cards show totals only.
 
 Standard library only, so the scheduled workflow needs no install step.
 
@@ -34,7 +38,7 @@ from zoneinfo import ZoneInfo
 ROOT = pathlib.Path(__file__).resolve().parent
 API = "https://api.github.com/graphql"
 
-QUERY = """
+COMMITS_QUERY = """
 query($login: String!, $from: DateTime!, $to: DateTime!) {
   user(login: $login) {
     contributionsCollection(from: $from, to: $to) {
@@ -47,11 +51,35 @@ query($login: String!, $from: DateTime!, $to: DateTime!) {
 }
 """
 
+PULL_REQUESTS_QUERY = """
+query($search: String!, $after: String) {
+  search(type: ISSUE, query: $search, first: 100, after: $after) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest { mergedAt repository { nameWithOwner isPrivate } } }
+  }
+}
+"""
+
+# What differs between the cards. "file" is the asset name before the theme.
+METRICS = {
+    "pull-requests": {
+        "file": "pull-request-graph", "noun": "merged pull requests",
+        "title": "Pull request activity", "total": "MERGED PRS",
+        "curve": "MERGED PRS / WEEK", "source": "by merge date",
+    },
+    "commits": {
+        "file": "commit-graph", "noun": "commits",
+        "title": "Commit activity", "total": "TOTAL COMMITS",
+        "curve": "COMMITS / WEEK", "source": "default branches",
+    },
+}
+
 
 # ── Data ──────────────────────────────────────────────────────────────────
 
-def graphql(token: str, variables: dict) -> dict:
-    body = json.dumps({"query": QUERY, "variables": variables}).encode()
+def graphql(token: str, query: str, variables: dict) -> dict:
+    body = json.dumps({"query": query, "variables": variables}).encode()
     request = urllib.request.Request(API, body, {
         "Authorization": f"bearer {token}",
         "Content-Type": "application/json",
@@ -64,7 +92,7 @@ def graphql(token: str, variables: dict) -> dict:
     return payload["data"]
 
 
-def fetch(token: str, login: str, start: dt.date, end: dt.date) -> dict:
+def fetch_commits(token: str, login: str, start: dt.date, end: dt.date, tz: ZoneInfo) -> dict:
     """Daily commit counts from start to end inclusive, plus repo totals.
 
     Queried in chunks of 61 days, so no repository can have more than 100
@@ -75,7 +103,7 @@ def fetch(token: str, login: str, start: dt.date, end: dt.date) -> dict:
     chunk_start = start
     while chunk_start <= end:
         chunk_end = min(end, chunk_start + dt.timedelta(days=60))
-        data = graphql(token, {
+        data = graphql(token, COMMITS_QUERY, {
             "login": login,
             "from": f"{chunk_start.isoformat()}T00:00:00Z",
             "to": f"{chunk_end.isoformat()}T23:59:59Z",
@@ -88,7 +116,44 @@ def fetch(token: str, login: str, start: dt.date, end: dt.date) -> dict:
                 # Chunks can meet on the same day at their edges; a day is one value.
                 per_repo_day[(repo, day)] = max(per_repo_day.get((repo, day), 0), node["commitCount"])
         chunk_start = chunk_end + dt.timedelta(days=1)
+    return summarize(per_repo_day, private, start, end)
 
+
+def fetch_pull_requests(token: str, login: str, start: dt.date, end: dt.date, tz: ZoneInfo) -> dict:
+    """Daily counts of merged pull requests from start to end inclusive, plus repo totals.
+
+    Search returns at most 1000 results per query, so it runs in chunks of
+    14 days. It filters by UTC day; one day of margin on each side keeps
+    merges near midnight, which then count on their local day.
+    """
+    per_repo_day: dict[tuple[str, str], int] = {}
+    private: dict[str, bool] = {}
+    chunk_start, last = start - dt.timedelta(days=1), end + dt.timedelta(days=1)
+    while chunk_start <= last:
+        chunk_end = min(last, chunk_start + dt.timedelta(days=13))
+        search = f"is:pr is:merged author:{login} merged:{chunk_start.isoformat()}..{chunk_end.isoformat()}"
+        after = None
+        while True:
+            page = graphql(token, PULL_REQUESTS_QUERY, {"search": search, "after": after})["search"]
+            if page["issueCount"] > 1000:
+                raise SystemExit(f"More than 1000 merged pull requests from {chunk_start} to {chunk_end}; "
+                                 "use shorter chunks.")
+            for node in page["nodes"]:
+                repo = node["repository"]["nameWithOwner"]
+                private[repo] = node["repository"]["isPrivate"]
+                merged = dt.datetime.fromisoformat(node["mergedAt"].replace("Z", "+00:00"))
+                key = (repo, merged.astimezone(tz).date().isoformat())
+                per_repo_day[key] = per_repo_day.get(key, 0) + 1
+            if not page["pageInfo"]["hasNextPage"]:
+                break
+            after = page["pageInfo"]["endCursor"]
+        chunk_start = chunk_end + dt.timedelta(days=1)
+    return summarize(per_repo_day, private, start, end)
+
+
+def summarize(per_repo_day: dict[tuple[str, str], int], private: dict[str, bool],
+              start: dt.date, end: dt.date) -> dict:
+    """Drop the repository names: daily totals and repository counts only."""
     days: dict[str, int] = {}
     repo_totals: dict[str, int] = {}
     for (repo, day), count in per_repo_day.items():
@@ -235,8 +300,8 @@ def esc(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def render(model: dict, theme: str, login: str, tz: str) -> str:
-    t = THEMES[theme]
+def render(model: dict, metric: str, theme: str, login: str, tz: str) -> str:
+    t, words = THEMES[theme], METRICS[metric]
     fg, accent, peak = t["fg"], t["accent"], t["peak"]
     ink3, ink4 = rgb(fg, .44), rgb(fg, .30)
     hair, hair2 = rgb(fg, .09), rgb(fg, .15)
@@ -257,11 +322,11 @@ def render(model: dict, theme: str, login: str, tz: str) -> str:
 
     s = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
          f'role="img" aria-labelledby="t d">',
-         f'<title id="t">{esc(login)} · commit activity</title>',
-         f'<desc id="d">{fmt(model["total"])} commits across {model["repositories"]} repositories '
+         f'<title id="t">{esc(login)} · {words["title"].lower()}</title>',
+         f'<desc id="d">{fmt(model["total"])} {words["noun"]} across {model["repositories"]} repositories '
          f'({model["private_repositories"]} private) from {start.isoformat()} to {model["today"].isoformat()}. '
          f'{fmt(model["this_week"])} this week, {model["avg_week"]:.0f} per week on average. '
-         f'Most active week starts {peak_start.isoformat()} with {fmt(weeks[pk])} commits. '
+         f'Most active week starts {peak_start.isoformat()} with {fmt(weeks[pk])}. '
          f'Weekly curve on a square-root scale above a daily heatmap.</desc>']
 
     s.append("<defs>"
@@ -296,7 +361,7 @@ def render(model: dict, theme: str, login: str, tz: str) -> str:
 
     # Card and header
     s.append(f'<rect x=".5" y=".5" width="{W - 1}" height="{H - 1}" rx="16" fill="{rgb(t["bg"])}" stroke="{hair2}"/>')
-    s.append(f'<text x="{PAD}" y="66" class="sans h">Commit activity</text>')
+    s.append(f'<text x="{PAD}" y="66" class="sans h">{words["title"]}</text>')
     s.append(f'<text x="{PAD}" y="98">@{esc(login)} · last {cols} weeks · every repository, private included</text>')
     s.append(f'<circle cx="{W - PAD - 222}" cy="56" r="4" fill="{rgb(t["ok"])}"/>')
     s.append(f'<text x="{W - PAD}" y="61" text-anchor="end">live · refreshed daily</text>')
@@ -304,7 +369,7 @@ def render(model: dict, theme: str, login: str, tz: str) -> str:
 
     # Stats: five tiles across the card
     tiles = [
-        ("TOTAL COMMITS", fmt(model["total"]),
+        (words["total"], fmt(model["total"]),
          f'{model["repositories"]} repos · {model["private_repositories"]} private', True),
         ("THIS WEEK", fmt(model["this_week"]), "Monday to today", False),
         ("AVG / WEEK", f'{model["avg_week"]:.0f}', f"over {cols} calendar weeks", False),
@@ -320,7 +385,7 @@ def render(model: dict, theme: str, login: str, tz: str) -> str:
         s.append(f'<text x="{x:.1f}" y="246" class="sub">{esc(sub)}</text>')
 
     # Curve: section label and square-root ticks
-    s.append(f'<text x="{PAD}" y="296" class="k">COMMITS / WEEK · √ SCALE</text>')
+    s.append(f'<text x="{PAD}" y="296" class="k">{words["curve"]} · √ SCALE</text>')
     s.append(f'<circle cx="{PAD + 290}" cy="291" r="4" fill="{rgb(peak)}"/>')
     s.append(f'<text x="{PAD + 302}" y="296" class="k">PEAK WEEKS</text>')
     for v in ticks:
@@ -381,7 +446,7 @@ def render(model: dict, theme: str, login: str, tz: str) -> str:
             day = start + dt.timedelta(days=i)
             cells.append(f'<rect x="{PLOT_L + col_w * col + 1.5:.1f}" y="{HEAT_TOP + col_w * row:.1f}" '
                          f'width="{cell:.1f}" height="{cell:.1f}" rx="2" fill="{fill}">'
-                         f'<title>{day.strftime("%a")} {day.day} {day.strftime("%b %Y")} · {fmt(v)} commits</title></rect>')
+                         f'<title>{day.strftime("%a")} {day.day} {day.strftime("%b %Y")} · {fmt(v)} {words["noun"]}</title></rect>')
         s.append(f'<g class="fade" style="animation-delay:{.1 + 1.2 * col / cols:.2f}s">{"".join(cells)}</g>')
     heat_h = col_w * 6 + cell
     s.append(f'<rect class="fade" style="animation-delay:1.4s" x="{PLOT_L + col_w * pk:.1f}" y="{HEAT_TOP - 3:.1f}" '
@@ -403,7 +468,7 @@ def render(model: dict, theme: str, login: str, tz: str) -> str:
     s.append(f'<text x="{x + 2:.1f}" y="{fy:.1f}" class="sub">per day</text>')
     stamp = model["generated"].strftime("%Y-%m-%d %H:%M UTC")
     s.append(f'<text x="{W - PAD}" y="{fy:.1f}" text-anchor="end" class="sub">'
-             f'{esc(tz)} · default branches · {stamp}</text>')
+             f'{esc(tz)} · {words["source"]} · {stamp}</text>')
 
     s.append("</svg>")
     return "\n".join(s) + "\n"
@@ -417,30 +482,40 @@ def main() -> None:
     parser.add_argument("--tz", default="Europe/Berlin")
     parser.add_argument("--weeks", type=int, default=53)
     parser.add_argument("--out", default=str(ROOT.parent / "assets"))
-    parser.add_argument("--cache", help="read daily counts from this JSON if it exists, else write them there")
+    parser.add_argument("--metric", choices=METRICS, help="render only this metric (default: all)")
+    parser.add_argument("--cache", help="directory of <metric>.json files: read daily counts from there, "
+                                        "or write them there if missing")
     args = parser.parse_args()
 
     generated = dt.datetime.now(dt.timezone.utc).replace(second=0, microsecond=0)
-    today = generated.astimezone(ZoneInfo(args.tz)).date()
+    tz = ZoneInfo(args.tz)
+    today = generated.astimezone(tz).date()
     start = today - dt.timedelta(days=today.weekday(), weeks=args.weeks - 1)
 
-    cache = pathlib.Path(args.cache) if args.cache else None
-    if cache and cache.exists():
-        raw = json.loads(cache.read_text())
-    else:
-        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-        if not token:
-            sys.exit("Set GH_TOKEN to a token that can read your contributions.")
-        raw = fetch(token, args.login, start, today)
-        if cache:
-            cache.write_text(json.dumps(raw))
-
-    model = build(raw, start, today, generated)
     out = pathlib.Path(args.out)
-    for theme in THEMES:
-        (out / f"commit-graph-{theme}.svg").write_text(render(model, theme, args.login, args.tz))
-    print(f"{fmt(model['total'])} commits · {model['repositories']} repos · "
-          f"peak week {fmt(model['weeks'][model['peak_week']])} · written to {out}")
+    fetchers = {"pull-requests": fetch_pull_requests, "commits": fetch_commits}
+    # Fetch everything before writing anything, so a failure never leaves half a refresh.
+    models = {}
+    for metric in [args.metric] if args.metric else METRICS:
+        cache = pathlib.Path(args.cache) / f"{metric}.json" if args.cache else None
+        if cache and cache.exists():
+            raw = json.loads(cache.read_text())
+        else:
+            token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+            if not token:
+                sys.exit("Set GH_TOKEN to a token that can read your contributions.")
+            raw = fetchers[metric](token, args.login, start, today, tz)
+            if cache:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_text(json.dumps(raw))
+        models[metric] = build(raw, start, today, generated)
+
+    for metric, model in models.items():
+        for theme in THEMES:
+            (out / f"{METRICS[metric]['file']}-{theme}.svg").write_text(
+                render(model, metric, theme, args.login, args.tz))
+        print(f"{fmt(model['total'])} {METRICS[metric]['noun']} · {model['repositories']} repos · "
+              f"peak week {fmt(model['weeks'][model['peak_week']])} · written to {out}")
 
 
 if __name__ == "__main__":
